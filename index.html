@@ -1,0 +1,1221 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Create beautiful moodboards with images and text">
+    <meta name="theme-color" content="#F5F1ED">
+    <title>Moodboard App</title>
+    
+    <!-- React and ReactDOM from CDN -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;700&display=swap" rel="stylesheet">
+    
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+        
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Helvetica', 'Arial', sans-serif;
+        }
+        
+        /* Make it work as a PWA */
+        html, body, #root {
+            height: 100%;
+            width: 100%;
+            overflow-x: hidden;
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+        const { Plus, Trash2, Palette, RotateCw } = lucide;
+
+        // Storage API implementation using localStorage
+        if (!window.storage) {
+            window.storage = {
+                async get(key) {
+                    try {
+                        const value = localStorage.getItem(key);
+                        return value ? { key, value, shared: false } : null;
+                    } catch (e) {
+                        console.error('Storage get error:', e);
+                        return null;
+                    }
+                },
+                async set(key, value) {
+                    try {
+                        localStorage.setItem(key, value);
+                        return { key, value, shared: false };
+                    } catch (e) {
+                        console.error('Storage set error:', e);
+                        return null;
+                    }
+                },
+                async delete(key) {
+                    try {
+                        localStorage.removeItem(key);
+                        return { key, deleted: true, shared: false };
+                    } catch (e) {
+                        console.error('Storage delete error:', e);
+                        return null;
+                    }
+                },
+                async list(prefix = '') {
+                    try {
+                        const keys = [];
+                        for (let i = 0; i < localStorage.length; i++) {
+                            const key = localStorage.key(i);
+                            if (key.startsWith(prefix)) {
+                                keys.push(key);
+                            }
+                        }
+                        return { keys, prefix, shared: false };
+                    } catch (e) {
+                        console.error('Storage list error:', e);
+                        return { keys: [], shared: false };
+                    }
+                }
+            };
+        }
+
+        function MoodboardApp() {
+            const [moodboards, setMoodboards] = useState([]);
+            const [currentBoard, setCurrentBoard] = useState(null);
+            const [stickers, setStickers] = useState([]);
+            const [history, setHistory] = useState([]);
+            const [historyIndex, setHistoryIndex] = useState(-1);
+            const [selectedSticker, setSelectedSticker] = useState(null);
+            const [bgColor, setBgColor] = useState('#ffffff');
+            const [showColorPicker, setShowColorPicker] = useState(false);
+            const [isDragging, setIsDragging] = useState(false);
+            const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
+            const [showNewBoardInput, setShowNewBoardInput] = useState(false);
+            const [newBoardName, setNewBoardName] = useState('');
+            const [editingText, setEditingText] = useState(null);
+            const [editingPosition, setEditingPosition] = useState({ x: 0, y: 0 });
+            const [editingStickerId, setEditingStickerId] = useState(null);
+            const [zoom, setZoom] = useState(1);
+            const [showUrlInput, setShowUrlInput] = useState(false);
+            const [imageUrl, setImageUrl] = useState('');
+            const [searchQuery, setSearchQuery] = useState('');
+            const [showTemplates, setShowTemplates] = useState(false);
+            const [textColor, setTextColor] = useState('#000000');
+            const boardRef = useRef(null);
+            const textInputRef = useRef(null);
+
+            useEffect(() => {
+                loadMoodboards();
+            }, []);
+
+            useEffect(() => {
+                if (currentBoard) {
+                    loadStickers(currentBoard);
+                }
+            }, [currentBoard]);
+
+            useEffect(() => {
+                const handleKeyDown = (e) => {
+                    if ((e.key === 'Delete' || e.key === 'Backspace') && selectedSticker && !editingText && document.activeElement.tagName !== 'INPUT') {
+                        e.preventDefault();
+                        deleteSticker(selectedSticker);
+                    }
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) {
+                        e.preventDefault();
+                        undo();
+                    }
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'z' && e.shiftKey) {
+                        e.preventDefault();
+                        redo();
+                    }
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'd' && selectedSticker) {
+                        e.preventDefault();
+                        duplicateSticker(selectedSticker);
+                    }
+                };
+                
+                window.addEventListener('keydown', handleKeyDown);
+                return () => window.removeEventListener('keydown', handleKeyDown);
+            }, [selectedSticker, editingText, historyIndex, stickers]);
+
+            const loadMoodboards = async () => {
+                try {
+                    const result = await window.storage.list('moodboard:');
+                    if (result && result.keys && result.keys.length > 0) {
+                        const boardPromises = result.keys.map(async (key) => {
+                            try {
+                                const data = await window.storage.get(key);
+                                return data ? JSON.parse(data.value) : null;
+                            } catch (e) {
+                                return null;
+                            }
+                        });
+                        const boards = (await Promise.all(boardPromises)).filter(Boolean);
+                        setMoodboards(boards);
+                        if (boards.length > 0 && !currentBoard) {
+                            setCurrentBoard(boards[0].id);
+                        }
+                    }
+                } catch (error) {
+                    console.log('No existing moodboards');
+                }
+            };
+
+            const loadStickers = async (boardId) => {
+                try {
+                    const result = await window.storage.get(`stickers:${boardId}`);
+                    if (result) {
+                        const data = JSON.parse(result.value);
+                        const loadedStickers = data.stickers || [];
+                        setStickers(loadedStickers);
+                        setHistory([loadedStickers]);
+                        setHistoryIndex(0);
+                        setBgColor(data.bgColor || '#ffffff');
+                    } else {
+                        setStickers([]);
+                        setHistory([[]]);
+                        setHistoryIndex(0);
+                        setBgColor('#ffffff');
+                    }
+                } catch (error) {
+                    setStickers([]);
+                    setHistory([[]]);
+                    setHistoryIndex(0);
+                    setBgColor('#ffffff');
+                }
+            };
+
+            const saveStickers = async (newStickers, newBgColor) => {
+                if (!currentBoard) return;
+                try {
+                    await window.storage.set(
+                        `stickers:${currentBoard}`,
+                        JSON.stringify({ stickers: newStickers, bgColor: newBgColor })
+                    );
+                } catch (error) {
+                    console.error('Save error:', error);
+                }
+            };
+
+            const addToHistory = (newStickers) => {
+                const newHistory = history.slice(0, historyIndex + 1);
+                newHistory.push(JSON.parse(JSON.stringify(newStickers)));
+                setHistory(newHistory);
+                setHistoryIndex(newHistory.length - 1);
+            };
+
+            const undo = () => {
+                if (historyIndex > 0) {
+                    const newIndex = historyIndex - 1;
+                    setHistoryIndex(newIndex);
+                    const previousState = history[newIndex];
+                    setStickers(previousState);
+                    saveStickers(previousState, bgColor);
+                }
+            };
+
+            const redo = () => {
+                if (historyIndex < history.length - 1) {
+                    const newIndex = historyIndex + 1;
+                    setHistoryIndex(newIndex);
+                    const nextState = history[newIndex];
+                    setStickers(nextState);
+                    saveStickers(nextState, bgColor);
+                }
+            };
+
+            const duplicateSticker = (stickerId) => {
+                const sticker = stickers.find(s => s.id === stickerId);
+                if (!sticker) return;
+                
+                const newSticker = {
+                    ...sticker,
+                    id: Date.now().toString() + Math.random(),
+                    x: sticker.x + 30,
+                    y: sticker.y + 30,
+                    zIndex: Math.max(...stickers.map(s => s.zIndex), 0) + 1
+                };
+                const newStickers = [...stickers, newSticker];
+                setStickers(newStickers);
+                addToHistory(newStickers);
+                saveStickers(newStickers, bgColor);
+            };
+
+            const toggleLock = (stickerId) => {
+                const newStickers = stickers.map(s =>
+                    s.id === stickerId ? { ...s, locked: !s.locked } : s
+                );
+                setStickers(newStickers);
+                addToHistory(newStickers);
+                saveStickers(newStickers, bgColor);
+            };
+
+            const changeOpacity = (stickerId, delta) => {
+                const newStickers = stickers.map(s => {
+                    if (s.id === stickerId) {
+                        const currentOpacity = s.opacity || 1;
+                        return { ...s, opacity: Math.max(0.1, Math.min(1, currentOpacity + delta)) };
+                    }
+                    return s;
+                });
+                setStickers(newStickers);
+                saveStickers(newStickers, bgColor);
+            };
+
+            const exportAsImage = async () => {
+                const canvas = document.createElement('canvas');
+                const ctx = canvas.getContext('2d');
+                const board = boardRef.current;
+                
+                canvas.width = board.scrollWidth;
+                canvas.height = board.scrollHeight;
+                
+                ctx.fillStyle = bgColor;
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                
+                for (const sticker of stickers) {
+                    ctx.save();
+                    ctx.translate(sticker.x, sticker.y);
+                    ctx.rotate((sticker.rotation || 0) * Math.PI / 180);
+                    ctx.globalAlpha = sticker.opacity || 1;
+                    
+                    if (sticker.type === 'image') {
+                        const img = new Image();
+                        img.crossOrigin = 'anonymous';
+                        await new Promise((resolve) => {
+                            img.onload = () => {
+                                ctx.drawImage(img, 0, 0, sticker.width, sticker.height);
+                                resolve();
+                            };
+                            img.onerror = resolve;
+                            img.src = sticker.content;
+                        });
+                    } else {
+                        ctx.font = `${sticker.fontSize}px ${sticker.fontFamily}`;
+                        ctx.fillStyle = sticker.color;
+                        ctx.fillText(sticker.content, 0, 0);
+                    }
+                    
+                    ctx.restore();
+                }
+                
+                const link = document.createElement('a');
+                link.download = `moodboard-${Date.now()}.png`;
+                link.href = canvas.toDataURL();
+                link.click();
+            };
+
+            const loadTemplate = (templateName) => {
+                const templates = {
+                    'Vision Board': [
+                        { type: 'text', content: 'My Vision', x: 300, y: 50, fontSize: 48, fontFamily: 'Playfair Display', color: '#000000', rotation: 0, zIndex: 0, opacity: 1, locked: false },
+                        { type: 'text', content: 'Goals', x: 100, y: 200, fontSize: 32, fontFamily: 'Playfair Display', color: '#4a5568', rotation: -5, zIndex: 1, opacity: 1, locked: false },
+                        { type: 'text', content: 'Dreams', x: 500, y: 200, fontSize: 32, fontFamily: 'Playfair Display', color: '#4a5568', rotation: 5, zIndex: 2, opacity: 1, locked: false }
+                    ],
+                    'Project Planning': [
+                        { type: 'text', content: 'Project Name', x: 250, y: 50, fontSize: 40, fontFamily: 'Playfair Display', color: '#2d3748', rotation: 0, zIndex: 0, opacity: 1, locked: false },
+                        { type: 'text', content: 'Research', x: 50, y: 200, fontSize: 24, fontFamily: 'Playfair Display', color: '#718096', rotation: 0, zIndex: 1, opacity: 1, locked: false },
+                        { type: 'text', content: 'Design', x: 300, y: 200, fontSize: 24, fontFamily: 'Playfair Display', color: '#718096', rotation: 0, zIndex: 2, opacity: 1, locked: false },
+                        { type: 'text', content: 'Execute', x: 550, y: 200, fontSize: 24, fontFamily: 'Playfair Display', color: '#718096', rotation: 0, zIndex: 3, opacity: 1, locked: false }
+                    ],
+                    'Mood & Inspiration': [
+                        { type: 'text', content: 'Inspiration', x: 280, y: 80, fontSize: 44, fontFamily: 'Playfair Display', color: '#805ad5', rotation: -3, zIndex: 0, opacity: 1, locked: false }
+                    ]
+                };
+                
+                const template = templates[templateName] || [];
+                const newStickers = template.map((s, i) => ({ ...s, id: Date.now().toString() + i }));
+                setStickers(newStickers);
+                addToHistory(newStickers);
+                saveStickers(newStickers, bgColor);
+                setShowTemplates(false);
+            };
+
+            const createMoodboard = async (name) => {
+                const id = Date.now().toString();
+                const board = { id, name, createdAt: Date.now() };
+                try {
+                    await window.storage.set(`moodboard:${id}`, JSON.stringify(board));
+                    setMoodboards([...moodboards, board]);
+                    setCurrentBoard(id);
+                    setShowNewBoardInput(false);
+                    setNewBoardName('');
+                } catch (error) {
+                    console.error('Create error:', error);
+                }
+            };
+
+            const deleteMoodboard = async (boardId) => {
+                try {
+                    await window.storage.delete(`moodboard:${boardId}`);
+                    await window.storage.delete(`stickers:${boardId}`);
+                    const newBoards = moodboards.filter(b => b.id !== boardId);
+                    setMoodboards(newBoards);
+                    if (currentBoard === boardId) {
+                        setCurrentBoard(newBoards.length > 0 ? newBoards[0].id : null);
+                    }
+                } catch (error) {
+                    console.error('Delete error:', error);
+                }
+            };
+
+            const handlePaste = async (e) => {
+                e.preventDefault();
+                const items = e.clipboardData.items;
+                
+                for (let item of items) {
+                    if (item.type.indexOf('image') !== -1) {
+                        const blob = item.getAsFile();
+                        const reader = new FileReader();
+                        reader.onload = (event) => {
+                            addImageSticker(event.target.result);
+                        };
+                        reader.readAsDataURL(blob);
+                    } else if (item.type === 'text/plain') {
+                        item.getAsString((text) => {
+                            addTextSticker(text);
+                        });
+                    }
+                }
+            };
+
+            const addImageSticker = (imageUrl) => {
+                const newSticker = {
+                    id: Date.now().toString() + Math.random(),
+                    type: 'image',
+                    content: imageUrl,
+                    x: Math.random() * 500 + 50,
+                    y: Math.random() * 400 + stickers.length * 50 + 100,
+                    width: 200,
+                    height: 200,
+                    rotation: Math.random() * 20 - 10,
+                    opacity: 1,
+                    locked: false,
+                    zIndex: stickers.length
+                };
+                const newStickers = [...stickers, newSticker];
+                setStickers(newStickers);
+                addToHistory(newStickers);
+                saveStickers(newStickers, bgColor);
+            };
+
+            const addImageFromUrl = () => {
+                if (imageUrl) {
+                    addImageSticker(imageUrl);
+                    setImageUrl('');
+                    setShowUrlInput(false);
+                }
+            };
+
+            const addTextSticker = (text) => {
+                const newSticker = {
+                    id: Date.now().toString() + Math.random(),
+                    type: 'text',
+                    content: text,
+                    x: Math.random() * 500 + 50,
+                    y: Math.random() * 400 + stickers.length * 50 + 100,
+                    rotation: Math.random() * 15 - 7.5,
+                    fontSize: 20 + Math.random() * 20,
+                    fontFamily: 'Playfair Display',
+                    color: '#' + Math.floor(Math.random()*16777215).toString(16).padStart(6, '0'),
+                    opacity: 1,
+                    locked: false,
+                    zIndex: stickers.length
+                };
+                const newStickers = [...stickers, newSticker];
+                setStickers(newStickers);
+                addToHistory(newStickers);
+                saveStickers(newStickers, bgColor);
+            };
+
+            const handleStickerMouseDown = (e, stickerId) => {
+                e.stopPropagation();
+                const sticker = stickers.find(s => s.id === stickerId);
+                if (!sticker || sticker.locked) return;
+
+                setSelectedSticker(stickerId);
+                setIsDragging(true);
+                
+                const rect = e.currentTarget.getBoundingClientRect();
+                setDragOffset({
+                    x: e.clientX - rect.left,
+                    y: e.clientY - rect.top
+                });
+
+                const maxZ = Math.max(...stickers.map(s => s.zIndex), 0);
+                const newStickers = stickers.map(s => 
+                    s.id === stickerId ? { ...s, zIndex: maxZ + 1 } : s
+                );
+                setStickers(newStickers);
+                saveStickers(newStickers, bgColor);
+            };
+
+            const handleStickerDoubleClick = (e, stickerId) => {
+                e.stopPropagation();
+                const sticker = stickers.find(s => s.id === stickerId);
+                if (sticker && sticker.type === 'text' && !sticker.locked) {
+                    setEditingText(sticker.content);
+                    setEditingPosition({ x: sticker.x, y: sticker.y });
+                    setEditingStickerId(stickerId);
+                    setTextColor(sticker.color);
+                    setTimeout(() => textInputRef.current?.focus(), 0);
+                }
+            };
+
+            const handleMouseMove = (e) => {
+                if (!isDragging || !selectedSticker) return;
+
+                const boardRect = boardRef.current.getBoundingClientRect();
+                const newX = e.clientX - boardRect.left - dragOffset.x;
+                const newY = e.clientY - boardRect.top - dragOffset.y;
+
+                const newStickers = stickers.map(s =>
+                    s.id === selectedSticker ? { ...s, x: newX, y: newY } : s
+                );
+                setStickers(newStickers);
+            };
+
+            const handleMouseUp = () => {
+                if (isDragging) {
+                    setIsDragging(false);
+                    addToHistory(stickers);
+                    saveStickers(stickers, bgColor);
+                }
+            };
+
+            const deleteSticker = (stickerId) => {
+                const newStickers = stickers.filter(s => s.id !== stickerId);
+                setStickers(newStickers);
+                addToHistory(newStickers);
+                saveStickers(newStickers, bgColor);
+                setSelectedSticker(null);
+            };
+
+            const rotateSticker = (stickerId) => {
+                const newStickers = stickers.map(s =>
+                    s.id === stickerId ? { ...s, rotation: s.rotation + 15 } : s
+                );
+                setStickers(newStickers);
+                addToHistory(newStickers);
+                saveStickers(newStickers, bgColor);
+            };
+
+            const resizeSticker = (stickerId, delta) => {
+                const newStickers = stickers.map(s => {
+                    if (s.id === stickerId && s.type === 'image') {
+                        return {
+                            ...s,
+                            width: Math.max(50, s.width + delta),
+                            height: Math.max(50, s.height + delta)
+                        };
+                    }
+                    if (s.id === stickerId && s.type === 'text') {
+                        return {
+                            ...s,
+                            fontSize: Math.max(10, s.fontSize + delta / 5)
+                        };
+                    }
+                    return s;
+                });
+                setStickers(newStickers);
+                addToHistory(newStickers);
+                saveStickers(newStickers, bgColor);
+            };
+
+            const changeBgColor = (color) => {
+                setBgColor(color);
+                saveStickers(stickers, color);
+                setShowColorPicker(false);
+            };
+
+            const handleBoardDoubleClick = (e) => {
+                if (e.target === boardRef.current || e.target.closest('.board-canvas')) {
+                    const boardRect = boardRef.current.getBoundingClientRect();
+                    const x = e.clientX - boardRect.left;
+                    const y = e.clientY - boardRect.top;
+                    setEditingPosition({ x, y });
+                    setEditingText('');
+                    setEditingStickerId(null);
+                    setTextColor('#000000');
+                    setTimeout(() => textInputRef.current?.focus(), 0);
+                }
+            };
+
+            const finishTextEdit = () => {
+                if (editingText && editingText.trim()) {
+                    if (editingStickerId) {
+                        const newStickers = stickers.map(s =>
+                            s.id === editingStickerId ? { ...s, content: editingText.trim(), color: textColor } : s
+                        );
+                        setStickers(newStickers);
+                        addToHistory(newStickers);
+                        saveStickers(newStickers, bgColor);
+                    } else {
+                        const newSticker = {
+                            id: Date.now().toString() + Math.random(),
+                            type: 'text',
+                            content: editingText.trim(),
+                            x: editingPosition.x,
+                            y: editingPosition.y,
+                            rotation: Math.random() * 15 - 7.5,
+                            fontSize: 20 + Math.random() * 20,
+                            fontFamily: 'Playfair Display',
+                            color: textColor,
+                            opacity: 1,
+                            locked: false,
+                            zIndex: stickers.length
+                        };
+                        const newStickers = [...stickers, newSticker];
+                        setStickers(newStickers);
+                        addToHistory(newStickers);
+                        saveStickers(newStickers, bgColor);
+                    }
+                }
+                setEditingText(null);
+                setEditingStickerId(null);
+            };
+
+            const buttonStyle = {
+                padding: '10px 20px',
+                borderRadius: '10px',
+                border: 'none',
+                fontWeight: '500',
+                fontSize: '14px',
+                cursor: 'pointer',
+                transition: 'all 0.2s ease',
+                boxShadow: '0 2px 4px rgba(0,0,0,0.05)'
+            };
+
+            const primaryButtonStyle = {
+                ...buttonStyle,
+                backgroundColor: '#A89B8E',
+                color: '#FFFFFF'
+            };
+
+            const secondaryButtonStyle = {
+                ...buttonStyle,
+                backgroundColor: '#E8E4DF',
+                color: '#5D5D5D'
+            };
+
+            const inputStyle = {
+                padding: '10px 16px',
+                borderRadius: '10px',
+                border: '2px solid #E8E4DF',
+                backgroundColor: '#FFFFFF',
+                fontSize: '14px',
+                transition: 'all 0.2s ease'
+            };
+
+            return (
+                <div style={{ 
+                    minHeight: '100vh',
+                    backgroundColor: '#F5F1ED',
+                    padding: '32px'
+                }}>
+                    {/* Header */}
+                    <div style={{ maxWidth: '1280px', margin: '0 auto 24px' }}>
+                        <div style={{
+                            backgroundColor: '#FFFFFF',
+                            borderRadius: '16px',
+                            padding: '32px',
+                            boxShadow: '0 4px 12px rgba(0,0,0,0.08)'
+                        }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap', marginBottom: '24px' }}>
+                                <h1 style={{ 
+                                    fontSize: '32px', 
+                                    fontWeight: '600', 
+                                    color: '#2D2D2D',
+                                    margin: 0
+                                }}>Moodboards</h1>
+                                {currentBoard && (
+                                    <select
+                                        value={currentBoard}
+                                        onChange={(e) => setCurrentBoard(e.target.value)}
+                                        style={inputStyle}
+                                    >
+                                        {moodboards.map(board => (
+                                            <option key={board.id} value={board.id}>{board.name}</option>
+                                        ))}
+                                    </select>
+                                )}
+                                {showNewBoardInput ? (
+                                    <div style={{ display: 'flex', gap: '12px' }}>
+                                        <input
+                                            type="text"
+                                            value={newBoardName}
+                                            onChange={(e) => setNewBoardName(e.target.value)}
+                                            placeholder="Board name"
+                                            style={inputStyle}
+                                            onKeyPress={(e) => e.key === 'Enter' && newBoardName && createMoodboard(newBoardName)}
+                                            autoFocus
+                                        />
+                                        <button
+                                            onClick={() => newBoardName && createMoodboard(newBoardName)}
+                                            style={primaryButtonStyle}
+                                        >
+                                            Create
+                                        </button>
+                                        <button
+                                            onClick={() => {
+                                                setShowNewBoardInput(false);
+                                                setNewBoardName('');
+                                            }}
+                                            style={secondaryButtonStyle}
+                                        >
+                                            Cancel
+                                        </button>
+                                    </div>
+                                ) : (
+                                    <button
+                                        onClick={() => setShowNewBoardInput(true)}
+                                        style={primaryButtonStyle}
+                                    >
+                                        <Plus size={18} style={{ verticalAlign: 'middle', marginRight: '6px' }} />
+                                        New Board
+                                    </button>
+                                )}
+                            </div>
+                            
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                                <button
+                                    onClick={undo}
+                                    disabled={historyIndex <= 0}
+                                    style={{
+                                        ...secondaryButtonStyle,
+                                        opacity: historyIndex <= 0 ? 0.5 : 1,
+                                        cursor: historyIndex <= 0 ? 'not-allowed' : 'pointer'
+                                    }}
+                                    title="Undo (Ctrl+Z)"
+                                >
+                                    ↶
+                                </button>
+                                <button
+                                    onClick={redo}
+                                    disabled={historyIndex >= history.length - 1}
+                                    style={{
+                                        ...secondaryButtonStyle,
+                                        opacity: historyIndex >= history.length - 1 ? 0.5 : 1,
+                                        cursor: historyIndex >= history.length - 1 ? 'not-allowed' : 'pointer'
+                                    }}
+                                    title="Redo (Ctrl+Shift+Z)"
+                                >
+                                    ↷
+                                </button>
+                                
+                                <div style={{
+                                    ...secondaryButtonStyle,
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '8px',
+                                    padding: '8px 16px'
+                                }}>
+                                    <button 
+                                        onClick={() => setZoom(Math.max(0.5, zoom - 0.1))} 
+                                        style={{ 
+                                            background: 'none', 
+                                            border: 'none', 
+                                            cursor: 'pointer',
+                                            padding: '4px 8px',
+                                            borderRadius: '6px'
+                                        }}
+                                    >
+                                        −
+                                    </button>
+                                    <span style={{ fontSize: '13px', width: '50px', textAlign: 'center', color: '#5D5D5D' }}>
+                                        {Math.round(zoom * 100)}%
+                                    </span>
+                                    <button 
+                                        onClick={() => setZoom(Math.min(2, zoom + 0.1))} 
+                                        style={{ 
+                                            background: 'none', 
+                                            border: 'none', 
+                                            cursor: 'pointer',
+                                            padding: '4px 8px',
+                                            borderRadius: '6px'
+                                        }}
+                                    >
+                                        +
+                                    </button>
+                                </div>
+
+                                <button
+                                    onClick={() => setShowUrlInput(!showUrlInput)}
+                                    style={secondaryButtonStyle}
+                                    title="Add image from URL"
+                                >
+                                    🔗 URL
+                                </button>
+
+                                <button
+                                    onClick={exportAsImage}
+                                    style={primaryButtonStyle}
+                                    title="Export as image"
+                                >
+                                    💾 Export
+                                </button>
+
+                                <button
+                                    onClick={() => setShowTemplates(!showTemplates)}
+                                    style={secondaryButtonStyle}
+                                >
+                                    📋 Templates
+                                </button>
+
+                                <input
+                                    type="text"
+                                    value={searchQuery}
+                                    onChange={(e) => setSearchQuery(e.target.value)}
+                                    placeholder="Search text..."
+                                    style={{ ...inputStyle, width: '160px' }}
+                                />
+
+                                <div style={{ position: 'relative' }}>
+                                    <button
+                                        onClick={() => setShowColorPicker(!showColorPicker)}
+                                        style={secondaryButtonStyle}
+                                    >
+                                        <Palette size={18} style={{ verticalAlign: 'middle', marginRight: '6px' }} />
+                                        Background
+                                    </button>
+                                    {showColorPicker && (
+                                        <div style={{
+                                            position: 'absolute',
+                                            left: 0,
+                                            marginTop: '8px',
+                                            backgroundColor: '#FFFFFF',
+                                            borderRadius: '12px',
+                                            boxShadow: '0 8px 24px rgba(0,0,0,0.12)',
+                                            padding: '16px',
+                                            zIndex: 50
+                                        }}>
+                                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px', marginBottom: '12px' }}>
+                                                {['#ffffff', '#F5F1ED', '#E8E4DF', '#fef3c7', '#fecaca', '#ddd6fe', '#bfdbfe', '#bbf7d0'].map(color => (
+                                                    <button
+                                                        key={color}
+                                                        onClick={() => changeBgColor(color)}
+                                                        style={{
+                                                            width: '40px',
+                                                            height: '40px',
+                                                            borderRadius: '10px',
+                                                            border: '2px solid #E8E4DF',
+                                                            backgroundColor: color,
+                                                            cursor: 'pointer'
+                                                        }}
+                                                    />
+                                                ))}
+                                            </div>
+                                            <input
+                                                type="color"
+                                                value={bgColor}
+                                                onChange={(e) => changeBgColor(e.target.value)}
+                                                style={{ width: '100%', height: '40px', borderRadius: '8px', cursor: 'pointer', border: 'none' }}
+                                            />
+                                        </div>
+                                    )}
+                                </div>
+                                
+                                <div style={{
+                                    padding: '10px 16px',
+                                    borderRadius: '10px',
+                                    backgroundColor: '#E8E4DF',
+                                    fontSize: '13px',
+                                    color: '#5D5D5D'
+                                }}>
+                                    Ctrl+V to paste • Double-click to type
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    {showUrlInput && (
+                        <div style={{ maxWidth: '1280px', margin: '0 auto 24px' }}>
+                            <div style={{
+                                backgroundColor: '#FFFFFF',
+                                borderRadius: '16px',
+                                padding: '24px',
+                                boxShadow: '0 4px 12px rgba(0,0,0,0.08)',
+                                display: 'flex',
+                                gap: '12px'
+                            }}>
+                                <input
+                                    type="text"
+                                    value={imageUrl}
+                                    onChange={(e) => setImageUrl(e.target.value)}
+                                    placeholder="Paste image URL here..."
+                                    style={{ ...inputStyle, flex: 1 }}
+                                    onKeyPress={(e) => e.key === 'Enter' && addImageFromUrl()}
+                                />
+                                <button onClick={addImageFromUrl} style={primaryButtonStyle}>
+                                    Add Image
+                                </button>
+                                <button onClick={() => setShowUrlInput(false)} style={secondaryButtonStyle}>
+                                    Cancel
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
+                    {showTemplates && (
+                        <div style={{ maxWidth: '1280px', margin: '0 auto 24px' }}>
+                            <div style={{
+                                backgroundColor: '#FFFFFF',
+                                borderRadius: '16px',
+                                padding: '32px',
+                                boxShadow: '0 4px 12px rgba(0,0,0,0.08)'
+                            }}>
+                                <h3 style={{ fontSize: '20px', fontWeight: '600', marginBottom: '20px', color: '#2D2D2D' }}>
+                                    Choose a Template
+                                </h3>
+                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px', marginBottom: '20px' }}>
+                                    {['Vision Board', 'Project Planning', 'Mood & Inspiration'].map(template => (
+                                        <button
+                                            key={template}
+                                            onClick={() => loadTemplate(template)}
+                                            style={{
+                                                padding: '24px',
+                                                border: '2px solid #E8E4DF',
+                                                borderRadius: '12px',
+                                                backgroundColor: '#FFFFFF',
+                                                cursor: 'pointer',
+                                                transition: 'all 0.2s ease',
+                                                textAlign: 'left'
+                                            }}
+                                        >
+                                            <div style={{ fontWeight: '600', marginBottom: '8px', color: '#2D2D2D' }}>{template}</div>
+                                            <div style={{ fontSize: '13px', color: '#5D5D5D' }}>
+                                                {template === 'Vision Board' && 'Goals and dreams layout'}
+                                                {template === 'Project Planning' && 'Organized workflow'}
+                                                {template === 'Mood & Inspiration' && 'Creative inspiration'}
+                                            </div>
+                                        </button>
+                                    ))}
+                                </div>
+                                <button onClick={() => setShowTemplates(false)} style={secondaryButtonStyle}>
+                                    Close
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
+                    {currentBoard ? (
+                        <div style={{ maxWidth: '1280px', margin: '0 auto' }}>
+                            <div
+                                ref={boardRef}
+                                className="board-canvas"
+                                style={{
+                                    backgroundColor: bgColor,
+                                    minHeight: '100vh',
+                                    paddingBottom: '200px',
+                                    borderRadius: '16px',
+                                    boxShadow: '0 4px 12px rgba(0,0,0,0.08)',
+                                    transform: `scale(${zoom})`,
+                                    transformOrigin: 'top left',
+                                    transition: 'transform 0.2s',
+                                    position: 'relative',
+                                    overflow: 'hidden'
+                                }}
+                                onPaste={handlePaste}
+                                onMouseMove={handleMouseMove}
+                                onMouseUp={handleMouseUp}
+                                onMouseLeave={handleMouseUp}
+                                onDoubleClick={handleBoardDoubleClick}
+                                tabIndex={0}
+                            >
+                                {stickers.length === 0 && (
+                                    <div style={{
+                                        position: 'absolute',
+                                        inset: 0,
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        color: '#A89B8E',
+                                        pointerEvents: 'none'
+                                    }}>
+                                        <div style={{ textAlign: 'center' }}>
+                                            <div style={{ fontSize: '64px', marginBottom: '16px', opacity: 0.3 }}>📋</div>
+                                            <p style={{ fontSize: '20px', marginBottom: '8px' }}>Paste images or text to start</p>
+                                            <p style={{ fontSize: '14px', marginTop: '8px' }}>Ctrl+V or Cmd+V</p>
+                                            <p style={{ fontSize: '14px', marginTop: '8px' }}>Or double-click to type</p>
+                                        </div>
+                                    </div>
+                                )}
+
+                                {editingText !== null && (
+                                    <div style={{
+                                        position: 'absolute',
+                                        left: editingPosition.x,
+                                        top: editingPosition.y,
+                                        zIndex: 9999
+                                    }}>
+                                        <div style={{
+                                            display: 'flex',
+                                            gap: '8px',
+                                            alignItems: 'center',
+                                            backgroundColor: '#FFFFFF',
+                                            borderRadius: '12px',
+                                            boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
+                                            padding: '8px'
+                                        }}>
+                                            <input
+                                                ref={textInputRef}
+                                                type="text"
+                                                value={editingText}
+                                                onChange={(e) => setEditingText(e.target.value)}
+                                                onBlur={finishTextEdit}
+                                                onKeyPress={(e) => e.key === 'Enter' && finishTextEdit()}
+                                                style={{
+                                                    ...inputStyle,
+                                                    minWidth: '200px',
+                                                    border: '2px solid #A89B8E'
+                                                }}
+                                                placeholder="Type here..."
+                                            />
+                                            <input
+                                                type="color"
+                                                value={textColor}
+                                                onChange={(e) => setTextColor(e.target.value)}
+                                                style={{
+                                                    width: '40px',
+                                                    height: '40px',
+                                                    borderRadius: '8px',
+                                                    cursor: 'pointer',
+                                                    border: 'none'
+                                                }}
+                                                title="Text color"
+                                            />
+                                        </div>
+                                    </div>
+                                )}
+
+                                {stickers
+                                    .filter(sticker => {
+                                        if (!searchQuery) return true;
+                                        if (sticker.type === 'text') {
+                                            return sticker.content.toLowerCase().includes(searchQuery.toLowerCase());
+                                        }
+                                        return true;
+                                    })
+                                    .map(sticker => (
+                                    <div
+                                        key={sticker.id}
+                                        style={{
+                                            position: 'absolute',
+                                            left: sticker.x,
+                                            top: sticker.y,
+                                            transform: `rotate(${sticker.rotation}deg)`,
+                                            opacity: sticker.opacity || 1,
+                                            zIndex: sticker.zIndex,
+                                            cursor: sticker.locked ? 'not-allowed' : 'move',
+                                            outline: selectedSticker === sticker.id ? '3px solid #A89B8E' : 'none',
+                                            outlineOffset: '4px',
+                                            borderRadius: '8px'
+                                        }}
+                                        onMouseDown={(e) => handleStickerMouseDown(e, sticker.id)}
+                                        onDoubleClick={(e) => handleStickerDoubleClick(e, sticker.id)}
+                                    >
+                                        {sticker.type === 'image' ? (
+                                            <img
+                                                src={sticker.content}
+                                                alt="Sticker"
+                                                style={{
+                                                    width: sticker.width,
+                                                    height: sticker.height,
+                                                    objectFit: 'cover',
+                                                    borderRadius: '12px',
+                                                    boxShadow: '0 4px 12px rgba(0,0,0,0.1)'
+                                                }}
+                                                draggable={false}
+                                            />
+                                        ) : (
+                                            <div style={{
+                                                fontSize: sticker.fontSize,
+                                                fontFamily: sticker.fontFamily,
+                                                color: sticker.color,
+                                                textShadow: '2px 2px 4px rgba(0,0,0,0.1)',
+                                                padding: '12px 16px',
+                                                backgroundColor: 'rgba(255, 255, 255, 0.85)',
+                                                borderRadius: '12px',
+                                                boxShadow: '0 4px 12px rgba(0,0,0,0.1)',
+                                                maxWidth: '400px'
+                                            }}>
+                                                {sticker.content}
+                                            </div>
+                                        )}
+
+                                        {selectedSticker === sticker.id && (
+                                            <div style={{
+                                                position: 'absolute',
+                                                bottom: '-60px',
+                                                left: '50%',
+                                                transform: 'translateX(-50%)',
+                                                display: 'flex',
+                                                gap: '4px',
+                                                backgroundColor: '#FFFFFF',
+                                                borderRadius: '12px',
+                                                boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
+                                                padding: '8px',
+                                                flexWrap: 'wrap',
+                                                maxWidth: '400px'
+                                            }}>
+                                                <button
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        toggleLock(sticker.id);
+                                                    }}
+                                                    style={{
+                                                        ...secondaryButtonStyle,
+                                                        padding: '8px',
+                                                        minWidth: '36px'
+                                                    }}
+                                                    title={sticker.locked ? 'Unlock' : 'Lock'}
+                                                >
+                                                    {sticker.locked ? '🔒' : '🔓'}
+                                                </button>
+                                                <button
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        rotateSticker(sticker.id);
+                                                    }}
+                                                    style={{
+                                                        ...secondaryButtonStyle,
+                                                        padding: '8px',
+                                                        minWidth: '36px'
+                                                    }}
+                                                    title="Rotate"
+                                                >
+                                                    <RotateCw size={16} />
+                                                </button>
+                                                <button
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        resizeSticker(sticker.id, 20);
+                                                    }}
+                                                    style={{
+                                                        ...secondaryButtonStyle,
+                                                        padding: '8px 12px',
+                                                        fontWeight: 'bold'
+                                                    }}
+                                                    title="Bigger"
+                                                >
+                                                    +
+                                                </button>
+                                                <button
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        resizeSticker(sticker.id, -20);
+                                                    }}
+                                                    style={{
+                                                        ...secondaryButtonStyle,
+                                                        padding: '8px 12px',
+                                                        fontWeight: 'bold'
+                                                    }}
+                                                    title="Smaller"
+                                                >
+                                                    −
+                                                </button>
+                                                <button
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        changeOpacity(sticker.id, 0.1);
+                                                    }}
+                                                    style={{
+                                                        ...secondaryButtonStyle,
+                                                        padding: '8px',
+                                                        fontSize: '12px'
+                                                    }}
+                                                    title="More opaque"
+                                                >
+                                                    ◐+
+                                                </button>
+                                                <button
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        changeOpacity(sticker.id, -0.1);
+                                                    }}
+                                                    style={{
+                                                        ...secondaryButtonStyle,
+                                                        padding: '8px',
+                                                        fontSize: '12px'
+                                                    }}
+                                                    title="More transparent"
+                                                >
+                                                    ◑−
+                                                </button>
+                                                <button
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        duplicateSticker(sticker.id);
+                                                    }}
+                                                    style={{
+                                                        ...secondaryButtonStyle,
+                                                        padding: '8px',
+                                                        minWidth: '36px'
+                                                    }}
+                                                    title="Duplicate (Ctrl+D)"
+                                                >
+                                                    📄
+                                                </button>
+                                                <button
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        deleteSticker(sticker.id);
+                                                    }}
+                                                    style={{
+                                                        ...secondaryButtonStyle,
+                                                        padding: '8px',
+                                                        minWidth: '36px',
+                                                        color: '#DC2626'
+                                                    }}
+                                                    title="Delete"
+                                                >
+                                                    <Trash2 size={16} />
+                                                </button>
+                                            </div>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    ) : (
+                        <div style={{ maxWidth: '1280px', margin: '0 auto', textAlign: 'center', paddingTop: '80px', paddingBottom: '80px' }}>
+                            <p style={{ fontSize: '20px', color: '#A89B8E', marginBottom: '20px' }}>No moodboards yet</p>
+                            <button
+                                onClick={() => setShowNewBoardInput(true)}
+                                style={{
+                                    ...primaryButtonStyle,
+                                    fontSize: '16px',
+                                    padding: '14px 28px'
+                                }}
+                            >
+                                Create Your First Moodboard
+                            </button>
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        // Initialize Lucide icons
+        lucide.createIcons();
+
+        // Render the app
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<MoodboardApp />);
+    </script>
+</body>
+</html>
