@@ -1,3 +1,4 @@
+import storage from './storage';
 
 <!DOCTYPE html>
 <html lang="en">
@@ -46,8 +47,8 @@
         const { Plus, Trash2, Palette, RotateCw } = lucide;
 
         // Storage API implementation using localStorage
-        if (!window.storage) {
-            window.storage = {
+        if (!storage) {
+            storage = {
                 async get(key) {
                     try {
                         const value = localStorage.getItem(key);
@@ -154,11 +155,11 @@
 
             const loadMoodboards = async () => {
                 try {
-                    const result = await window.storage.list('moodboard:');
+                    const result = await storage.list('moodboard:');
                     if (result && result.keys && result.keys.length > 0) {
                         const boardPromises = result.keys.map(async (key) => {
                             try {
-                                const data = await window.storage.get(key);
+                                const data = await storage.get(key);
                                 return data ? JSON.parse(data.value) : null;
                             } catch (e) {
                                 return null;
@@ -177,7 +178,7 @@
 
             const loadStickers = async (boardId) => {
                 try {
-                    const result = await window.storage.get(`stickers:${boardId}`);
+                    const result = await storage.get(`stickers:${boardId}`);
                     if (result) {
                         const data = JSON.parse(result.value);
                         const loadedStickers = data.stickers || [];
@@ -202,7 +203,7 @@
             const saveStickers = async (newStickers, newBgColor) => {
                 if (!currentBoard) return;
                 try {
-                    await window.storage.set(
+                    await storage.set(
                         `stickers:${currentBoard}`,
                         JSON.stringify({ stickers: newStickers, bgColor: newBgColor })
                     );
@@ -349,7 +350,7 @@
                 const id = Date.now().toString();
                 const board = { id, name, createdAt: Date.now() };
                 try {
-                    await window.storage.set(`moodboard:${id}`, JSON.stringify(board));
+                    await storage.set(`moodboard:${id}`, JSON.stringify(board));
                     setMoodboards([...moodboards, board]);
                     setCurrentBoard(id);
                     setShowNewBoardInput(false);
@@ -361,8 +362,8 @@
 
             const deleteMoodboard = async (boardId) => {
                 try {
-                    await window.storage.delete(`moodboard:${boardId}`);
-                    await window.storage.delete(`stickers:${boardId}`);
+                    await storage.delete(`moodboard:${boardId}`);
+                    await storage.delete(`stickers:${boardId}`);
                     const newBoards = moodboards.filter(b => b.id !== boardId);
                     setMoodboards(newBoards);
                     if (currentBoard === boardId) {
